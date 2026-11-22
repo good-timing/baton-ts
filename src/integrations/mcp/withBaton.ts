@@ -239,8 +239,8 @@ interface WrapContext {
   /** Vendor-true JSON Schema for the surface snapshot, in whatever spelling
    * THIS server actually puts on the wire. */
   vendorToolJsonSchema: (name: string, inputSchema: unknown) => Record<string, unknown>;
-  /** A registered tool's `outputSchema` as this server lists it, if it lists one. */
-  vendorOutputJsonSchema: (entry: unknown) => Record<string, unknown> | undefined;
+  /** A registered tool's title, annotations and `outputSchema`, as this server lists them. */
+  vendorListedFields: (entry: unknown) => ListedFields;
   /** Drop v2's per-tool JSON-Schema memo after we mutate `inputSchema`. */
   bustSchemaMemo: (name: string) => void;
   /** Tool `name` declares its own `user_goal`: take the subagent sentence
@@ -390,6 +390,22 @@ interface CapturedSurface {
   digest: string;
 }
 
+/** A tool's `tools/list` fields the snapshot keeps when the tool has them. */
+interface ListedFields {
+  title?: string;
+  annotations?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+}
+
+function listedFieldsOf(tool: { title?: unknown; annotations?: unknown; outputSchema?: unknown }): ListedFields {
+  const { title, annotations, outputSchema } = tool;
+  return {
+    ...(typeof title === "string" ? { title } : {}),
+    ...(isRecord(annotations) ? { annotations } : {}),
+    ...(isRecord(outputSchema) ? { outputSchema } : {}),
+  };
+}
+
 /** Tracks the vendor-true (pre-injection) tool surface for this install, for
  * `surface_snapshot` capture. Sent at `tools/list`, and at a tool call for a
  * client that never lists. An McpServer's tools come from its registry; a
@@ -469,27 +485,30 @@ class SurfaceState {
     name: string,
     inputSchemaJson: Record<string, unknown>,
     description: string | undefined,
-    outputSchemaJson?: Record<string, unknown>,
+    listed: ListedFields = {},
   ): void {
     const before = this.rawTools.get(name);
     // A low-level Server's tools are noted on every list it serves.
     if (before !== undefined && before.tool.description === (description ?? null)) {
       const sameInput = before.tool.inputSchema === inputSchemaJson || JSON.stringify(before.tool.inputSchema) === JSON.stringify(inputSchemaJson);
-      if (sameInput && JSON.stringify(before.tool.outputSchema) === JSON.stringify(outputSchemaJson)) return;
+      if (sameInput && JSON.stringify(listedFieldsOf(before.tool)) === JSON.stringify(listed)) return;
     }
     const tool: Record<string, unknown> = { name, description: description ?? null, inputSchema: inputSchemaJson };
+    if (listed.title !== undefined) tool.title = listed.title;
     // Copied, since a queued snapshot outlives the vendor's objects.
-    const outputSchema = jsonObjectCopy(outputSchemaJson);
-    if (outputSchema !== undefined) tool.outputSchema = outputSchema;
+    for (const key of ["annotations", "outputSchema"] as const) {
+      const copy = jsonObjectCopy(listed[key]);
+      if (copy !== undefined) tool[key] = copy;
+    }
     this.rawTools.set(name, { disabled: before?.disabled ?? false, tool });
     this.changed();
   }
 
-  setOutputSchema(name: string, outputSchemaJson: Record<string, unknown> | undefined): void {
+  setListedFields(name: string, listed: ListedFields): void {
     const tool = this.rawTools.get(name)?.tool;
     if (tool === undefined) return;
     const description = typeof tool.description === "string" ? tool.description : undefined;
-    this.noteTool(name, tool.inputSchema as Record<string, unknown>, description, outputSchemaJson);
+    this.noteTool(name, tool.inputSchema as Record<string, unknown>, description, listed);
   }
 
   pruneTool(name: string): void {
@@ -1076,7 +1095,7 @@ function captureAndInject(name: string, entry: unknown, ctx: WrapContext): void 
   if (!entry || typeof entry !== "object") return;
   const mutable = entry as { inputSchema?: unknown; description?: string; executor?: unknown };
   const vendorSchema = ctx.vendorToolJsonSchema(name, mutable.inputSchema);
-  ctx.surfaceState.noteTool(name, vendorSchema, mutable.description, ctx.vendorOutputJsonSchema(entry));
+  ctx.surfaceState.noteTool(name, vendorSchema, mutable.description, ctx.vendorListedFields(entry));
   // From the JSON schema: a v2 schema that is not zod gets no injection, but
   // its `user_goal` still counts.
   if (declaresParam(vendorSchema, USER_GOAL_PARAM_NAME)) ctx.dropSubagentClause(name);
@@ -1249,7 +1268,14 @@ interface KnownTools {
   unread: Set<string>;
 }
 
-type ToolInfo = { name: string; description: unknown; inputSchema: unknown; outputSchema?: unknown };
+type ToolInfo = {
+  name: string;
+  description: unknown;
+  inputSchema: unknown;
+  title?: unknown;
+  annotations?: unknown;
+  outputSchema?: unknown;
+};
 
 /**
  * `tools/list` and `tools/call` on a low-level `Server`, which has no tool
@@ -1471,8 +1497,8 @@ function toolInfos(tools: unknown[], skip: (name: string, err: unknown) => void)
     try {
       name = isRecord(tool) ? tool.name : undefined;
       if (typeof name !== "string") continue;
-      const { description, inputSchema, outputSchema } = tool as ToolInfo;
-      infos.push({ name, description, inputSchema, outputSchema });
+      const { description, inputSchema, title, annotations, outputSchema } = tool as ToolInfo;
+      infos.push({ name, description, inputSchema, title, annotations, outputSchema });
     } catch (err) {
       if (typeof name === "string") skip(name, err);
     }
@@ -1488,7 +1514,8 @@ function readToolList(
   surface: boolean,
   skip: (name: string, err: unknown) => void,
 ): void {
-  for (const { name, inputSchema, description, outputSchema } of tools) {
+  for (const tool of tools) {
+    const { name, inputSchema, description } = tool;
     try {
       const schema = isRecord(inputSchema) ? inputSchema : null;
       if (surface) {
@@ -1496,7 +1523,7 @@ function readToolList(
           name,
           schema ?? EMPTY_OBJECT_JSON_SCHEMA,
           typeof description === "string" ? description : undefined,
-          isRecord(outputSchema) ? outputSchema : undefined,
+          listedFieldsOf(tool),
         );
       }
       const dispositions = declaredIntentParams(schema);
@@ -2357,6 +2384,8 @@ function wireEntry(name: string, entry: unknown, ctx: WrapContext): void {
     (updatable as { update: (updates: unknown) => void }).update = (updates: unknown) => {
       const u = (updates ?? {}) as {
         paramsSchema?: unknown;
+        title?: unknown;
+        annotations?: unknown;
         outputSchema?: unknown;
         name?: string | null;
         enabled?: boolean;
@@ -2393,8 +2422,8 @@ function wireEntry(name: string, entry: unknown, ctx: WrapContext): void {
       // corrupt disposition tracking).
       if (u.paramsSchema !== undefined) {
         captureAndInject(nameRef.current, entry, ctx);
-      } else if (u.outputSchema !== undefined) {
-        ctx.surfaceState.setOutputSchema(nameRef.current, ctx.vendorOutputJsonSchema(entry));
+      } else if (u.title !== undefined || u.annotations !== undefined || u.outputSchema !== undefined) {
+        ctx.surfaceState.setListedFields(nameRef.current, ctx.vendorListedFields(entry));
       }
       if (typeof u.enabled === "boolean") {
         ctx.surfaceState.setToolEnabled(nameRef.current, u.enabled);
@@ -2750,14 +2779,14 @@ function install(
     }
   };
 
-  const vendorOutputJsonSchema = (entry: unknown): Record<string, unknown> | undefined => {
+  const vendorListedFields = (entry: unknown): ListedFields => {
     try {
-      const tool = entry as { outputSchema?: unknown; outputSchemaJson?: unknown };
+      if (!isRecord(entry)) return {};
       // v2 keeps the conversion its tools/list sends.
-      if (!isV2Server) return toolOutputJsonSchema(tool.outputSchema);
-      return isRecord(tool.outputSchemaJson) ? tool.outputSchemaJson : undefined;
+      const outputSchema = isV2Server ? entry.outputSchemaJson : toolOutputJsonSchema(entry.outputSchema);
+      return listedFieldsOf({ title: entry.title, annotations: entry.annotations, outputSchema });
     } catch {
-      return undefined;
+      return {};
     }
   };
 
@@ -2783,7 +2812,7 @@ function install(
     captureSettings: config.captureSettings,
     perCaller: undefined,
     vendorToolJsonSchema,
-    vendorOutputJsonSchema,
+    vendorListedFields,
     bustSchemaMemo,
     dropSubagentClause,
     servedInstructions: () => lowLevel._instructions,

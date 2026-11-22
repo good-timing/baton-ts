@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The surface snapshot keeps each tool's `title` and `annotations`**, as
+  your `tools/list` serves them, on an `McpServer` and a low-level `Server`,
+  so the Console can tell a read-only tool from one that may write. The
+  library path already passed them through. A tool without them is
+  unchanged. A server whose tools have a title or annotations sends one new
+  surface hash after the upgrade.
+
 ## 1.3.2: the surface snapshot at tools/list, with outputSchema
 
 ### Added
