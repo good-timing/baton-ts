@@ -1,0 +1,84 @@
+{
+  "sdk": "typescript",
+  "version": "1.3.2",
+  "source": "published",
+  "runtime": "node 22.23.5",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "max_rss_bytes": 220536832,
+  "measures": {
+    "overhead": {
+      "plain_p50_ms": 0.04503099999999449,
+      "plain_p99_ms": 0.1601039999999898,
+      "baton_p50_ms": 0.09795899999994617,
+      "baton_p99_ms": 1.1669090000000324,
+      "added_p50_ms": 0.05292799999995168,
+      "added_p99_ms": 1.0068050000000426
+    },
+    "burst": {
+      "emitted": 20400,
+      "delivered": 20400,
+      "lost": 0,
+      "close_ms": 1.6651049999995848,
+      "plain_wall_ms": 372.5162009999999,
+      "plain_call_p50_ms": 0.3090709999999035,
+      "plain_call_p99_ms": 1.5957840000000942,
+      "wall_ms": 1061.6625440000003,
+      "call_p50_ms": 0.8486100000000079,
+      "call_p99_ms": 2.854399999999714,
+      "added_call_p50_ms": 0.5395390000001044,
+      "added_call_p99_ms": 1.2586159999996198
+    },
+    "outage_hang": {
+      "emitted": 20400,
+      "delivered": 0,
+      "lost": 20400,
+      "close_ms": 3000.563495,
+      "plain_wall_ms": 377.75186600000006,
+      "plain_call_p50_ms": 0.31223299999965093,
+      "plain_call_p99_ms": 1.3500590000003285,
+      "wall_ms": 754.7898100000002,
+      "call_p50_ms": 0.6238090000001648,
+      "call_p99_ms": 1.9992240000001402,
+      "added_call_p50_ms": 0.3115760000005139,
+      "added_call_p99_ms": 0.6491649999998117
+    },
+    "outage_down": {
+      "emitted": 20400,
+      "delivered": 0,
+      "lost": 20400,
+      "close_ms": 1318.2932250000003,
+      "plain_wall_ms": 388.81371899999976,
+      "plain_call_p50_ms": 0.30937900000026275,
+      "plain_call_p99_ms": 1.549938000000111,
+      "wall_ms": 771.4730899999995,
+      "call_p50_ms": 0.6246320000000196,
+      "call_p99_ms": 2.1353980000003503,
+      "added_call_p50_ms": 0.31525299999975687,
+      "added_call_p99_ms": 0.5854600000002392
+    },
+    "memory": {
+      "heap_after_warmup_bytes": 26195064,
+      "heap_at_half_bytes": 26136800,
+      "heap_at_end_bytes": 26236800,
+      "growth_per_call_bytes": 10
+    },
+    "memory_outage": {
+      "heap_after_warmup_bytes": 26437120,
+      "heap_at_half_bytes": 27705304,
+      "heap_at_end_bytes": 27653184,
+      "growth_per_call_bytes": -5.212
+    },
+    "large_result": {
+      "plain_p50_ms": 0.0366279999998369,
+      "plain_p99_ms": 0.12218799999936891,
+      "baton_p50_ms": 0.44894899999962945,
+      "baton_p99_ms": 3.2656389999992825,
+      "added_p50_ms": 0.41232099999979255,
+      "added_p99_ms": 3.1434509999999136,
+      "emitted": 2200,
+      "delivered": 2200,
+      "lost": 0,
+      "heap_growth_bytes": 702928
+    }
+  }
+}
