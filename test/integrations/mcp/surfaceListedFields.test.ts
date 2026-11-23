@@ -67,6 +67,34 @@ describe.each(MAJORS)("listed fields in the snapshot ($label)", (major) => {
     expect(byName.plain).not.toHaveProperty("outputSchema");
   });
 
+  it("on an McpServer, follows an update of the description", async () => {
+    const sink = new CapturingSink();
+    const server = major.make();
+    major.tool(server, "lookup", { q: z.string() }, ok);
+    const handle = install(server, sink);
+    server._registeredTools.lookup.update({ description: "Finds a row" });
+    const { tools: listed } = await (await major.connect(server)).listTools();
+    await handle.flush();
+
+    expect(snapshotTools(sink).at(-1)[0].description).toBe(listed[0].description);
+    expect(listed[0].description).toBe("Finds a row");
+  });
+
+  it("on an McpServer, leaves out annotations that are not JSON, and the registration still succeeds", async () => {
+    const sink = new CapturingSink();
+    const server = major.make();
+    const annotations: Record<string, unknown> = { readOnlyHint: true };
+    annotations.self = annotations;
+    server.registerTool("odd", { title: "Odd", annotations, inputSchema: inputOf({ q: z.string() }) }, ok);
+    const handle = install(server, sink);
+    await (await major.connect(server)).callTool({ name: "odd", arguments: { q: "x", user_goal: "1: x; success is y" } });
+    await handle.flush();
+
+    const [tool] = snapshotTools(sink)[0];
+    expect(tool.title).toBe("Odd");
+    expect(tool).not.toHaveProperty("annotations");
+  });
+
   it("on an McpServer, follows an update of the output schema", async () => {
     const sink = new CapturingSink();
     const server = major.make();

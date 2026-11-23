@@ -401,9 +401,21 @@ function listedFieldsOf(tool: { title?: unknown; annotations?: unknown; outputSc
   const { title, annotations, outputSchema } = tool;
   return {
     ...(typeof title === "string" ? { title } : {}),
-    ...(isRecord(annotations) ? { annotations } : {}),
-    ...(isRecord(outputSchema) ? { outputSchema } : {}),
+    ...jsonField("annotations", annotations),
+    ...jsonField("outputSchema", outputSchema),
   };
+}
+
+/** Copied, since a queued snapshot outlives the vendor's objects. A value
+ * that is not JSON is left out: no list could carry it, and it must not
+ * fail the vendor's own registerTool. */
+function jsonField(key: string, value: unknown): Record<string, Record<string, unknown>> {
+  try {
+    const copy = jsonObjectCopy(value);
+    return copy === undefined ? {} : { [key]: copy };
+  } catch {
+    return {};
+  }
 }
 
 /** Tracks the vendor-true (pre-injection) tool surface for this install, for
@@ -417,7 +429,7 @@ class SurfaceState {
    * injected schema as if it were vendor-true. */
   private readonly rawTools = new Map<
     string,
-    { disabled: boolean; tool: Record<string, unknown> }
+    { disabled: boolean; tool: Record<string, unknown>; listedJson: string }
   >();
   dirty = false;
   servedOverlayId: string | null = null;
@@ -485,30 +497,23 @@ class SurfaceState {
     name: string,
     inputSchemaJson: Record<string, unknown>,
     description: string | undefined,
-    listed: ListedFields = {},
+    listed: ListedFields,
   ): void {
     const before = this.rawTools.get(name);
+    const listedJson = JSON.stringify(listed);
     // A low-level Server's tools are noted on every list it serves.
-    if (before !== undefined && before.tool.description === (description ?? null)) {
-      const sameInput = before.tool.inputSchema === inputSchemaJson || JSON.stringify(before.tool.inputSchema) === JSON.stringify(inputSchemaJson);
-      if (sameInput && JSON.stringify(listedFieldsOf(before.tool)) === JSON.stringify(listed)) return;
+    if (before !== undefined && before.tool.description === (description ?? null) && before.listedJson === listedJson) {
+      if (before.tool.inputSchema === inputSchemaJson || JSON.stringify(before.tool.inputSchema) === JSON.stringify(inputSchemaJson)) return;
     }
-    const tool: Record<string, unknown> = { name, description: description ?? null, inputSchema: inputSchemaJson };
-    if (listed.title !== undefined) tool.title = listed.title;
-    // Copied, since a queued snapshot outlives the vendor's objects.
-    for (const key of ["annotations", "outputSchema"] as const) {
-      const copy = jsonObjectCopy(listed[key]);
-      if (copy !== undefined) tool[key] = copy;
-    }
-    this.rawTools.set(name, { disabled: before?.disabled ?? false, tool });
+    const tool = { name, description: description ?? null, inputSchema: inputSchemaJson, ...listed };
+    this.rawTools.set(name, { disabled: before?.disabled ?? false, tool, listedJson });
     this.changed();
   }
 
-  setListedFields(name: string, listed: ListedFields): void {
+  /** An McpServer `update()` that kept the input schema. */
+  noteListing(name: string, description: string | undefined, listed: ListedFields): void {
     const tool = this.rawTools.get(name)?.tool;
-    if (tool === undefined) return;
-    const description = typeof tool.description === "string" ? tool.description : undefined;
-    this.noteTool(name, tool.inputSchema as Record<string, unknown>, description, listed);
+    if (tool !== undefined) this.noteTool(name, tool.inputSchema as Record<string, unknown>, description, listed);
   }
 
   pruneTool(name: string): void {
@@ -1268,14 +1273,7 @@ interface KnownTools {
   unread: Set<string>;
 }
 
-type ToolInfo = {
-  name: string;
-  description: unknown;
-  inputSchema: unknown;
-  title?: unknown;
-  annotations?: unknown;
-  outputSchema?: unknown;
-};
+type ToolInfo = { name: string; description: unknown; inputSchema: unknown; listed: ListedFields };
 
 /**
  * `tools/list` and `tools/call` on a low-level `Server`, which has no tool
@@ -1497,8 +1495,8 @@ function toolInfos(tools: unknown[], skip: (name: string, err: unknown) => void)
     try {
       name = isRecord(tool) ? tool.name : undefined;
       if (typeof name !== "string") continue;
-      const { description, inputSchema, title, annotations, outputSchema } = tool as ToolInfo;
-      infos.push({ name, description, inputSchema, title, annotations, outputSchema });
+      const { description, inputSchema } = tool as Record<string, unknown>;
+      infos.push({ name, description, inputSchema, listed: listedFieldsOf(tool as Record<string, unknown>) });
     } catch (err) {
       if (typeof name === "string") skip(name, err);
     }
@@ -1514,8 +1512,7 @@ function readToolList(
   surface: boolean,
   skip: (name: string, err: unknown) => void,
 ): void {
-  for (const tool of tools) {
-    const { name, inputSchema, description } = tool;
+  for (const { name, inputSchema, description, listed } of tools) {
     try {
       const schema = isRecord(inputSchema) ? inputSchema : null;
       if (surface) {
@@ -1523,7 +1520,7 @@ function readToolList(
           name,
           schema ?? EMPTY_OBJECT_JSON_SCHEMA,
           typeof description === "string" ? description : undefined,
-          listedFieldsOf(tool),
+          listed,
         );
       }
       const dispositions = declaredIntentParams(schema);
@@ -2384,9 +2381,6 @@ function wireEntry(name: string, entry: unknown, ctx: WrapContext): void {
     (updatable as { update: (updates: unknown) => void }).update = (updates: unknown) => {
       const u = (updates ?? {}) as {
         paramsSchema?: unknown;
-        title?: unknown;
-        annotations?: unknown;
-        outputSchema?: unknown;
         name?: string | null;
         enabled?: boolean;
       };
@@ -2422,8 +2416,13 @@ function wireEntry(name: string, entry: unknown, ctx: WrapContext): void {
       // corrupt disposition tracking).
       if (u.paramsSchema !== undefined) {
         captureAndInject(nameRef.current, entry, ctx);
-      } else if (u.title !== undefined || u.annotations !== undefined || u.outputSchema !== undefined) {
-        ctx.surfaceState.setListedFields(nameRef.current, ctx.vendorListedFields(entry));
+      } else {
+        const { description } = entry as { description?: unknown };
+        ctx.surfaceState.noteListing(
+          nameRef.current,
+          typeof description === "string" ? description : undefined,
+          ctx.vendorListedFields(entry),
+        );
       }
       if (typeof u.enabled === "boolean") {
         ctx.surfaceState.setToolEnabled(nameRef.current, u.enabled);

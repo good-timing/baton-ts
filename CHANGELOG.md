@@ -11,6 +11,12 @@
   unchanged. A server whose tools have a title or annotations sends one new
   surface hash after the upgrade.
 
+### Fixed
+
+- **An McpServer tool's `update({ description })` reaches the surface
+  snapshot.** The snapshot kept the old description until the input schema
+  changed too.
+
 ## 1.3.2: the surface snapshot at tools/list, with outputSchema
 
 ### Added
