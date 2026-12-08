@@ -93,6 +93,7 @@ const noInterval = () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   sinkClass.reportIntervalMs = interval;
 });
 
@@ -202,6 +203,19 @@ describe("client_report (SPEC §11.4.7)", () => {
     await sink.write(makeEvent());
     await sink.flush();
     expect(state.reports).toEqual([]);
+    await vi.waitFor(() => expect(state.reports).toHaveLength(1));
+    await sink.aclose();
+  });
+
+  it("goes on Workers if no event follows, with no flush", async () => {
+    quiet();
+    vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+    const { fetchImpl, state } = collector([400, 202]);
+    const sink = httpSink(fetchImpl);
+    await sink.write(makeEvent());
+    await sink["drainChain"];
+    await sink.write(makeEvent());
+    await sink["drainChain"];
     await vi.waitFor(() => expect(state.reports).toHaveLength(1));
     await sink.aclose();
   });

@@ -110,7 +110,7 @@ What a stateless server costs, with either function:
 Baton runs on Workers with the `nodejs_compat` flag, in a plain `fetch` handler or in a Durable Object such as an `McpAgent` session.
 
 - **Call `withBaton` or `createBaton` inside a handler, a Durable Object's constructor or its `init()`, never at module scope.** A Worker refuses timers and random values while its modules load, and Baton needs both.
-- **Baton sends each event as soon as it is written**, with no batching timer, because a Worker may drop a timer its request left behind. In a Durable Object, a send in progress keeps the object alive. In a plain `fetch` handler, hand the send to the runtime so it outlives the response:
+- **Baton sends each event as soon as it is written**, with no batching or retry timer, because a Worker may drop a timer its request left behind and a pending one keeps a Durable Object awake. After a failed send, the first write after the backoff retries it. In a Durable Object, a send in progress keeps the object alive. In a plain `fetch` handler, hand the send to the runtime so it outlives the response:
 
   ```ts
   let baton: Baton | undefined;

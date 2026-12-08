@@ -667,11 +667,13 @@ export class HttpSink implements Sink {
   /** Whether the queued pass sends everything waiting, not only what is due. */
   private forceNext = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Set by a failed batch: only the timer, a flush, a close or, at
-   * `flushIntervalMs` 0, a write after `retryFrom` tries again. */
+  /** Set by a failed batch, until `retryHeld()` lets a send through. */
   private waitForTimer = false;
-  /** When a failed batch may be tried again. At `flushIntervalMs` 0 the
-   * first write from then retries, as a Worker may drop the timer. */
+  /** Off on Workers, where a pending retry timer keeps a Durable Object awake,
+   * and billed, while the collector keeps failing: `workersRuntime.test.ts`,
+   * "leaves no retry timer after". */
+  private readonly retryByTimer = !onWorkers();
+  /** When a failed batch may be tried again. */
   private retryFrom = 0;
   /** Nothing is sent before this `Date.now()`, from a 429's `Retry-After`. */
   private retryAt = 0;
@@ -753,9 +755,9 @@ export class HttpSink implements Sink {
     }
     this.enqueue({ event, json, bytes, writtenAt: Date.now() });
     this.unsentWarned = false;
-    const held = this.waitForTimer && !(this.flushIntervalMs === 0 && Date.now() >= this.retryFrom);
+    const held = this.retryHeld();
     if (!held && (this.flushIntervalMs === 0 || this.batchIsFull())) void this.scheduleDrain(false);
-    else this.armTimer(Math.max(this.buffer[0]!.writtenAt + this.flushIntervalMs, held ? this.retryFrom : 0) - Date.now());
+    else if (!held || this.retryByTimer) this.armTimer(Math.max(this.buffer[0]!.writtenAt + this.flushIntervalMs, held ? this.retryFrom : 0) - Date.now());
     this.ensureExitHooksRegistered();
   }
 
@@ -849,6 +851,14 @@ export class HttpSink implements Sink {
       this.buffer.length >= BATCH_MAX_EVENTS ||
       BATCH_FRAME_BYTES + this.bufferedBytes + this.buffer.length - 1 > BATCH_MAX_BYTES
     );
+  }
+
+  /** With no retry timer, or one a Worker may drop at `flushIntervalMs` 0, the
+   * first send after `retryFrom` must lift the hold, or nothing ever would. */
+  private retryHeld(): boolean {
+    if (!this.waitForTimer) return false;
+    if (this.flushIntervalMs === 0 || !this.retryByTimer) return Date.now() < this.retryFrom;
+    return true;
   }
 
   /** The timer must not keep the vendor's process alive: the exit hooks send
@@ -1029,6 +1039,9 @@ export class HttpSink implements Sink {
    * everything waiting. A report set up before the pass rides along; one set
    * up by this pass's own delivery waits for the next batch. */
   private async drainLocked(force: boolean): Promise<void> {
+    // With no retry timer, a pass queued while the last one was failing would
+    // otherwise retry at once.
+    if (!this.retryByTimer && !force && this.retryHeld()) return;
     let failed = false;
     let reportDue = this.pendingReport !== null;
     while (!this.closed) {
@@ -1052,7 +1065,7 @@ export class HttpSink implements Sink {
     if (failed) {
       const wait = Math.max(this.flushIntervalMs, this.backoffBaseMs, this.retryAt - Date.now(), this.circuit.msUntilRequest());
       this.retryFrom = Date.now() + wait;
-      if (this.buffer.length > 0 || this.pendingReport !== null) this.armTimer(wait);
+      if (this.retryByTimer && (this.buffer.length > 0 || this.pendingReport !== null)) this.armTimer(wait);
       return;
     }
     const next = Math.min(this.buffer[0]?.writtenAt ?? Infinity, this.reportRidesHead() ? this.reportSetAt : Infinity);

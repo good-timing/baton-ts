@@ -13,7 +13,7 @@ import { withBaton } from "../src/integrations/mcp/withBaton.js";
 import { stderrLine, warn } from "../src/warn.js";
 import type { BatonConfig } from "../src/integrations/mcp/config.js";
 import { lowLevelServerOf, MAJORS } from "./integrations/mcp/_majors.js";
-import { acceptAll, failingSink, makeEvent, messages, sinkWith } from "./_sink.js";
+import { acceptAll, failingSink, makeEvent, messages, sentIn, sinkWith } from "./_sink.js";
 import { DisabledSink } from "../src/optout.js";
 
 afterEach(() => {
@@ -177,19 +177,97 @@ describe("Workers runtime rules", () => {
     expect(() => resolveBatonConfig({ vendorId: "srv", settings: "console" })).toThrow(/needs a dsn/);
   });
 
-  it("holds a write back until a failed batch's backoff is over, even with no timer armed", async () => {
+  it("holds a write back during a failed batch's backoff with no timer, and sends it with the next write", async () => {
     vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
     vi.useFakeTimers();
     const fetchImpl = vi.fn().mockImplementation(acceptAll);
-    const sink = new HttpSink("https://collector.example", { apiKey: "k", fetchImpl });
+    const sink = sinkWith(fetchImpl);
     sink["waitForTimer"] = true;
     sink["retryFrom"] = Date.now() + 1000;
     await sink.write(makeEvent({ sequence_number: 1 }));
-    await vi.advanceTimersByTimeAsync(999);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(fetchImpl).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+    await sink.write(makeEvent({ sequence_number: 2 }));
     await sink["drainChain"];
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(sentIn(fetchImpl.mock.calls[0]![1]).map((e) => e.sequence_number)).toEqual([1, 2]);
+    await sink.aclose();
+  });
+
+  // A pending timer keeps a Durable Object awake, and billed, for as long as a
+  // slow collector keeps failing sends.
+  it.each([
+    ["a refused send", () => Promise.resolve(new Response("", { status: 503 }))],
+    ["a send that never answers", (_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))],
+  ])("leaves no retry timer after %s on Workers, even once the circuit opens", async (_label, collector) => {
+    vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn().mockImplementation(collector);
+    const sink = sinkWith(fetchImpl);
+    for (let n = 1; n <= 6; n++) {
+      await sink.write(makeEvent({ sequence_number: n }));
+      const drained = sink["drainChain"];
+      // One pass is at most 4 tries of 1 s and 100 + 200 + 400 ms of backoff.
+      await vi.advanceTimersByTimeAsync(5000);
+      await drained;
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    // 5 failed passes of 1 try + 3 retries open the circuit; the 6th write sends nothing.
+    expect(fetchImpl).toHaveBeenCalledTimes(20);
+    await sink.aclose();
+  });
+
+  it("does not start a write's pass while the failed one before it is in backoff, on Workers", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("", { status: 503 }));
+    const sink = sinkWith(fetchImpl, { backoffBaseMs: 1000 });
+    await sink.write(makeEvent({ sequence_number: 1 }));
+    await sink.write(makeEvent({ sequence_number: 2 }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await sink["drainChain"];
+    // The first pass's 1 try + 3 retries, and nothing from the second write's pass.
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    const closed = sink.aclose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await closed;
+  });
+
+  it("sends after a failed batch on Workers with a flushIntervalMs above 0, at the next write after the backoff", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" });
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockImplementation(acceptAll);
+    const sink = sinkWith(fetchImpl, { maxRetries: 0, flushIntervalMs: 50 });
+    await sink.write(makeEvent({ sequence_number: 1 }));
+    await vi.advanceTimersByTimeAsync(50);
+    await sink["drainChain"];
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await sink.write(makeEvent({ sequence_number: 2 }));
+    await vi.advanceTimersByTimeAsync(50);
+    await sink["drainChain"];
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await sink.aclose();
+  });
+
+  it("keeps the retry timer off Workers, even with flushIntervalMs 0", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockImplementation(acceptAll);
+    const sink = sinkWith(fetchImpl, { maxRetries: 0, flushIntervalMs: 0 });
+    await sink.write(makeEvent({ sequence_number: 1 }));
+    await sink["drainChain"];
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await sink["drainChain"];
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     await sink.aclose();
   });
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **On Cloudflare Workers, a failing collector no longer keeps your Durable
+  Object awake.** After a failed send, `HttpSink` armed a retry timer, and
+  while the collector kept failing it retried back to back until the circuit
+  opened, then every 30 seconds for as long as events waited. A pending timer
+  keeps a Durable Object running, and billed. On Workers no retry timer is
+  armed now. The first write after the backoff retries what failed, and a
+  write during the backoff waits for it. So each write costs at most one
+  pass of retries while the collector is down, and none once the circuit is
+  open. Events still waiting when the Durable Object is evicted are lost, as
+  before. Off Workers nothing changes, even with `flushIntervalMs: 0`.
+
 ## 1.3.3: tool titles and annotations in the surface snapshot
 
 ### Added
