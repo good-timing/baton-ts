@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.4: a failing collector no longer keeps a Durable Object awake
 
 ### Fixed
 
